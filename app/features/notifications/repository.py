@@ -131,6 +131,6 @@ class NotificationsRepository:
         """How many notifications (not tests, not ones held back) got through to at least one channel since `ts`."""
         with self.db.reading() as conn:
             rows = conn.execute(
-                "SELECT results FROM notify_history WHERE ts >= ? AND event IN ('alert', 'resolved')", (ts,)
+                "SELECT results FROM notify_history WHERE ts >= ? AND event IN ('alert', 'resolved', 'notice')", (ts,)
             ).fetchall()
         return sum(1 for (res,) in rows if "ok" in json.loads(res or "{}").values())

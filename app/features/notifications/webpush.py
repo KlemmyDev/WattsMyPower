@@ -12,6 +12,12 @@ How it fits together:
 - The server's key pair is made the first time it's needed and kept in the kv table. The public half goes to
   each browser when it subscribes.
 
+- The service worker tells us when one reaches it (`seen`), so the page can tell a notification the push service took
+  but never delivered (the browser closed on a computer, a phone saving battery) from one that arrived but wasn't seen
+  (notifications for the browser turned off in the phone's or computer's settings, or Focus).
+- Alerts go as "high" urgency: phones hold back "normal" pushes while they're idle, so an alert in the night would
+  wait until the phone was picked up (a test, sent with the phone in hand, arrives at once either way).
+
 Only outgoing requests: nothing has to reach this server from outside. But browsers only allow push on a
 secure page (https://, or localhost), so the dashboard must be opened over HTTPS for a browser to subscribe.
 
@@ -153,6 +159,7 @@ class Subscription:
     created_at: int
     last_sent: int | None
     last_error: str | None
+    last_seen: int | None = None  # when one last reached the device, as its service worker said (sw.js)
 
     def view(self) -> dict[str, Any]:
         """As the page sees it: everything but the address and keys."""
@@ -163,10 +170,11 @@ class Subscription:
             "created_at": self.created_at,
             "last_sent": self.last_sent,
             "last_error": self.last_error,
+            "last_seen": self.last_seen,
         }
 
 
-_COLUMNS = "id, endpoint, p256dh, auth, name, created_at, last_sent, last_error"
+_COLUMNS = "id, endpoint, p256dh, auth, name, created_at, last_sent, last_error, last_seen"
 
 
 class PushService:
@@ -225,14 +233,26 @@ class PushService:
         s = Subscription(device_id(endpoint), endpoint, b64(p256dh), b64(auth), name, int(time.time()), None, None)
         with self.db.writing() as conn:
             conn.execute(
-                f"INSERT OR REPLACE INTO push_subscriptions ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (s.id, s.endpoint, s.p256dh, s.auth, s.name, s.created_at, None, None),
+                f"INSERT OR REPLACE INTO push_subscriptions ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (s.id, s.endpoint, s.p256dh, s.auth, s.name, s.created_at, None, None, None),
             )
         return s.view()
 
     def remove(self, sub_id: str) -> bool:
         with self.db.writing() as conn:
             return conn.execute("DELETE FROM push_subscriptions WHERE id = ?", (sub_id,)).rowcount > 0
+
+    def seen(self, body: dict[str, Any]) -> bool:
+        """A notification reached a browser: {"endpoint": its subscription's address}, from its service worker.
+        Whether it's one of ours."""
+        endpoint = str(body.get("endpoint") or "")
+        with self.db.writing() as conn:
+            return (
+                conn.execute(
+                    "UPDATE push_subscriptions SET last_seen = ? WHERE id = ?", (int(time.time()), device_id(endpoint))
+                ).rowcount
+                > 0
+            )
 
     def _note(self, sub_id: str, now: int, error: str | None) -> None:
         with self.db.writing() as conn:
@@ -252,7 +272,8 @@ class PushService:
         headers = {
             "TTL": str(TTL),
             "Content-Encoding": "aes128gcm",
-            "Urgency": "high" if msg.urgent else "normal",
+            # Anything shown as it happens goes "high", or an idle phone holds it back; only a summary can wait.
+            "Urgency": "normal" if msg.event == "summary" else "high",
             "Topic": (msg.rule or msg.event)[:32],
             "Authorization": keys.authorization(s.endpoint, time.time()),
         }

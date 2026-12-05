@@ -260,7 +260,14 @@ def client(config: Config) -> Iterator[TestClient]:
 
 def test_the_overview_lists_every_rule_with_its_numbers(client: TestClient) -> None:
     out = client.get("/api/notifications").json()
-    assert [r["id"] for r in out["rules"]] == ["off_grid", "low_battery", "grid_import", "inverter_offline"]
+    assert [r["id"] for r in out["rules"]] == [
+        "off_grid",
+        "low_battery",
+        "grid_import",
+        "inverter_offline",
+        "ev_charge_started",
+        "ev_charge_stopped",
+    ]
     battery_rule = out["rules"][1]
     assert battery_rule["enabled"] and battery_rule["values"] == {
         "percent": 20.0,
@@ -307,3 +314,136 @@ def test_a_channel_is_set_up_tested_and_its_secret_kept_masked(client: TestClien
     assert client.post("/api/notifications/test", json={"target": "push"}).status_code == 502  # no browser yet
     removed = client.delete("/api/notifications/channels/ntfy").json()
     assert removed["channels"]["ntfy"] == {"enabled": False, "config": {}}
+
+
+# -- held back, then told -----------------------------------------------------------
+def test_a_problem_held_back_by_quiet_hours_is_told_once_they_end_if_it_is_still_going_on(
+    db: Database, config: Config
+) -> None:
+    n, net, live = make(db, config)
+    n.save_options({"quiet": {"enabled": True, "start": "22:00", "end": "07:00"}})
+    night = time.mktime((2026, 10, 2, 23, 0, 0, 0, 0, -1))
+    for m in (0, 6, 60):
+        battery(live, 10, night + m * MIN)
+        n.evaluate(night + m * MIN)
+    assert net.sent == []
+    morning = time.mktime((2026, 10, 3, 7, 1, 0, 0, 0, -1))
+    battery(live, 8, morning)
+    n.evaluate(morning)
+    assert net.titles() == ["Battery at 8%"]  # in the morning's words
+    battery(live, 8, morning + 5 * MIN)
+    n.evaluate(morning + 5 * MIN)
+    assert net.titles() == ["Battery at 8%"]  # once
+    battery(live, 40, morning + 60 * MIN)
+    n.evaluate(morning + 60 * MIN)
+    assert net.titles()[-1] == "Battery recovering"  # told, so its all-clear follows
+
+
+def test_a_problem_held_back_that_ends_during_quiet_hours_says_nothing(db: Database, config: Config) -> None:
+    n, net, live = make(db, config)
+    n.save_options({"quiet": {"enabled": True, "start": "22:00", "end": "07:00"}})
+    night = time.mktime((2026, 10, 2, 23, 0, 0, 0, 0, -1))
+    for m, soc in ((0, 10), (6, 10), (60, 40)):
+        battery(live, soc, night + m * MIN)
+        n.evaluate(night + m * MIN)
+    morning = time.mktime((2026, 10, 3, 7, 1, 0, 0, 0, -1))
+    battery(live, 40, morning)
+    n.evaluate(morning)
+    assert net.sent == []
+
+
+# -- events: an EV charging -------------------------------------------------------------
+def ev(db: Database, n: Notifier) -> Any:
+    from app.features.notifications.ev import ChargeAlerts
+
+    return ChargeAlerts(db, n)
+
+
+def charge(charging: bool, soc: float, plugged: bool = True, full: bool = False, why: str | None = None) -> Any:
+    from app.features.notifications.ev import ChargeNow
+
+    return ChargeNow(charging, plugged, full, soc, 80, 1.7 if charging else None, 7 if charging else None, True, why)
+
+
+def test_a_car_starting_and_stopping_is_told_once_a_charge_not_each_cloud(db: Database, config: Config) -> None:
+    from app.features.notifications.ev import Charged
+
+    n, net, _live = make(db, config)
+    alerts = ev(db, n)
+    put_in = lambda since: Charged(12.4, 0.92)  # noqa: E731
+    alerts.observe("VIN1", "Model Y", charge(True, 45, why="spare solar"), T0, put_in)
+    assert net.sent[-1]["body"]["title"] == "Model Y is charging"
+    assert net.sent[-1]["body"]["message"] == "Started at 45%, charging to 80%: 7 A (1.7 kW) from spare solar."
+    alerts.observe("VIN1", "Model Y", charge(True, 50), T0 + 5 * MIN, put_in)
+    alerts.observe("VIN1", "Model Y", charge(False, 52, why="not enough spare solar"), T0 + 10 * MIN, put_in)
+    alerts.observe("VIN1", "Model Y", charge(False, 52), T0 + 15 * MIN, put_in)  # a cloud: not yet
+    alerts.observe("VIN1", "Model Y", charge(True, 52), T0 + 18 * MIN, put_in)  # back on: the same charge
+    assert net.titles() == ["Model Y is charging"]
+    alerts.observe("VIN1", "Model Y", charge(False, 61, why="not enough spare solar"), T0 + 60 * MIN, put_in)
+    alerts.observe("VIN1", "Model Y", charge(False, 61, why="not enough spare solar"), T0 + 71 * MIN, put_in)
+    assert net.titles() == ["Model Y is charging", "Model Y stopped charging at 61%"]
+    assert net.sent[-1]["body"]["message"] == (
+        "Not enough spare solar. Charged 45% → 61%, 12.4 kWh, 92% from solar or the home battery."
+    )
+    assert [h["event"] for h in n.repo.history()] == ["notice", "notice"]
+
+
+def test_a_car_that_is_full_or_unplugged_is_told_straight_away(db: Database, config: Config) -> None:
+    n, net, _live = make(db, config)
+    alerts = ev(db, n)
+    alerts.observe("VIN1", "Model 3", charge(True, 70), T0, lambda s: None)
+    alerts.observe("VIN1", "Model 3", charge(False, 80, full=True), T0 + MIN, lambda s: None)
+    assert net.titles()[-1] == "Model 3 stopped charging at 80%"
+    assert net.sent[-1]["body"]["message"] == "Reached its 80% limit. Charged 70% → 80%."
+    alerts.observe("VIN1", "Model 3", charge(True, 50), T0 + 60 * MIN, lambda s: None)
+    alerts.observe("VIN1", "Model 3", charge(False, 55, plugged=False), T0 + 61 * MIN, lambda s: None)
+    assert net.sent[-1]["body"]["message"].startswith("Unplugged.")
+
+
+def test_ev_notifications_can_be_switched_off_and_the_wait_changed(db: Database, config: Config) -> None:
+    n, net, _live = make(db, config)
+    alerts = ev(db, n)
+    n.save_rule("ev_charge_started", {"enabled": False})
+    n.save_rule("ev_charge_stopped", {"values": {"minutes": 0}})
+    alerts.observe("VIN1", "Model Y", charge(True, 45), T0, lambda s: None)
+    assert net.sent == []
+    alerts.observe("VIN1", "Model Y", charge(False, 50), T0 + MIN, lambda s: None)
+    assert net.titles() == ["Model Y stopped charging at 50%"]  # no wait
+
+
+def test_a_charge_under_way_survives_a_restart(db: Database, config: Config) -> None:
+    n, _net, _live = make(db, config)
+    ev(db, n).observe("VIN1", "Model Y", charge(True, 45), T0, lambda s: None)
+    again, net2, _ = make(db, config)
+    ev(db, again).observe("VIN1", "Model Y", charge(True, 46), T0 + MIN, lambda s: None)
+    assert net2.sent == []  # not told twice
+
+
+def test_ev_rules_are_listed_as_events(client: TestClient) -> None:
+    rules = {r["id"]: r for r in client.get("/api/notifications").json()["rules"]}
+    assert rules["ev_charge_started"]["kind"] == "event" and rules["low_battery"]["kind"] == "condition"
+    assert rules["ev_charge_stopped"]["values"] == {"minutes": 10}
+
+
+# -- browsers ---------------------------------------------------------------------------
+def test_alerts_go_as_high_urgency_and_a_device_reports_what_reached_it(db: Database, config: Config) -> None:
+    from Cryptodome.PublicKey import ECC
+
+    from app.features.notifications.channels import Message
+    from app.features.notifications.webpush import b64
+
+    n, _net, _live = make(db, config)
+    headers: list[dict[str, str]] = []
+    n.push.send = lambda url, body, ct, h: headers.append(h) or 201  # type: ignore[func-returns-value]
+    ua = ECC.generate(curve="P-256").public_key().export_key(format="raw")
+    endpoint = "https://fcm.googleapis.com/fcm/send/abc"
+    dev = n.push.subscribe(
+        {"subscription": {"endpoint": endpoint, "keys": {"p256dh": b64(ua), "auth": b64(b"x" * 16)}}}
+    )
+    n.push.send_all(Message("alert", "low_battery", "Battery at 10%", "…", int(T0)), "/battery")
+    n.push.send_all(Message("summary", None, "Your month", "…", int(T0)), "/")
+    assert [h["Urgency"] for h in headers] == ["high", "normal"]
+    assert n.push.subscriptions()[0].last_seen is None
+    assert n.push.seen({"endpoint": endpoint}) and not n.push.seen({"endpoint": "https://elsewhere/x"})
+    [s] = n.push.subscriptions()
+    assert s.id == dev["id"] and s.last_seen is not None and s.view()["last_seen"] == s.last_seen

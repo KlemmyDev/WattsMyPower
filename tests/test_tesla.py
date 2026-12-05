@@ -2171,3 +2171,44 @@ def test_a_paint_chosen_is_drawn_until_its_cleared(svc: TeslaService) -> None:
     with pytest.raises(TeslaSetupError):
         svc.configure(VIN, {"paint": "blue"})
     assert svc.configure(VIN, {"paint": None})["vehicles"][0]["colour"] is None
+
+
+class Told:
+    """Stands in for the Notifier: what the car's charging notifications said."""
+
+    def __init__(self) -> None:
+        self.events: list[tuple[str, str, str]] = []
+
+    def event(self, rule: str, title: str, body: str, now: float | None = None) -> None:
+        self.events.append((rule, title, body))
+
+    def rule_values(self, rule: str) -> dict[str, float]:
+        return {"minutes": 10}
+
+
+def test_a_solar_charge_is_told_when_it_starts_and_once_it_has_stayed_stopped(
+    db: Database, config: Config, tessie: FakeTessie, radio: FakeRadio, live: FakeLive, clock: Clock
+) -> None:
+    told = Told()
+    tessie.clock = clock
+    settings = SettingsStore(db, config)
+    settings.load()
+    settings.save({"latitude": HOME[0], "longitude": HOME[1]})
+    svc = TeslaService(
+        config, db, live, CarService(db), settings,  # type: ignore[arg-type]
+        tessie=lambda _: tessie, radio=radio, clock=clock, spawn=lambda fn: fn(), notifier=told,  # type: ignore[arg-type]
+    )  # fmt: skip
+    connect(svc, "tessie")
+    svc.cars.update(svc.status()["vehicles"][0]["car"], {"car_phases": 3, "car_min_amps": 5, "car_amps": 16})
+    svc.configure(VIN, {"mode": "solar"})
+    minutes(svc, live, clock, 6, spare=5000)
+    [(rule, title, body)] = told.events
+    assert rule == "ev_charge_started" and title.endswith(" is charging")
+    assert body.startswith("Started at 50%") and "from spare solar" in body
+    minutes(svc, live, clock, 8, spare=-2000)  # clouds: the dashboard stops it
+    assert tessie.commands[-1] == ("stop_charging", {})
+    assert len(told.events) == 1  # not yet: it may start again when the sun's back
+    minutes(svc, live, clock, 11, spare=-2000)
+    rule, title, body = told.events[-1]
+    assert rule == "ev_charge_stopped" and "stopped charging at 50%" in title
+    assert body.startswith("Not enough spare solar. Charged 50% → 50%, ") and "kWh" in body

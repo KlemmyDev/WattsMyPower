@@ -144,7 +144,7 @@ def build_services(config: Config) -> Services:
         grid=grid,
         outages=outages,
         hazards=hazards,
-        tesla=TeslaService(config, db, live, car, settings, forecast),
+        tesla=TeslaService(config, db, live, car, settings, forecast, notifier=notifications),
         byd=BydService(config, db, live),
         bluelink=BluelinkService(config, db, live, settings, forecast),
         source=source,

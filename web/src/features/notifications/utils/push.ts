@@ -3,6 +3,20 @@
  * The service worker that shows them is web/public/sw.js; the server side is app/features/notifications/webpush.py.
  */
 
+import type { PushDevice } from "~/features/notifications/types";
+
+/**
+ * Whether the last notification sent to a device reached it, as its service worker reported: "arrived"; "missing"
+ * when it was sent over a minute and a half ago and a device that has reported before never said it got it; else null
+ * (nothing to say yet, or a device whose service worker doesn't report, from before it did).
+ */
+export function arrival(d: PushDevice, now = Date.now() / 1000): "arrived" | "missing" | null {
+  if (!d.last_sent || d.last_error) return null;
+  if (d.last_seen != null && d.last_seen >= d.last_sent - 5) return "arrived";
+  if (d.last_seen == null || now - d.last_sent < 90) return null;
+  return "missing";
+}
+
 /** Why this browser can't have notifications, or whether it has them. */
 export type PushSupport =
   /** Browsers only allow notifications on an https:// page (or localhost). */
