@@ -8,6 +8,7 @@ const LABEL: Record<string, string> = { push: "Devices", ntfy: "ntfy", webhook: 
 const EVENT: Record<HistoryEntry["event"], string> = {
   alert: "Sent",
   resolved: "All clear",
+  notice: "Sent",
   held: "Held back",
   test: "Test",
 };

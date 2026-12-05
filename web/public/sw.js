@@ -15,20 +15,40 @@ self.addEventListener("push", (event) => {
     data = { body: event.data ? event.data.text() : "" };
   }
   const title = data.title || "WattsMyPower";
-  event.waitUntil(
-    self.registration.showNotification(title, {
-      body: data.body || "",
-      // A newer notification from the same rule replaces the old one rather than piling up.
-      tag: data.tag || undefined,
-      renotify: Boolean(data.tag),
-      icon: "/icon-192.png",
-      timestamp: data.ts ? data.ts * 1000 : Date.now(),
-      // An urgent one (the grid going down) stays until it's dismissed.
-      requireInteraction: Boolean(data.urgent),
-      data: { url: data.url || "/" },
-    }),
-  );
+  event.waitUntil(show(title, data).then(() => seen()));
 });
+
+// Tell the server it reached this device, so Settings → Notifications can tell a notification that arrived (if it still
+// wasn't seen, the phone's or computer's own notification settings or Focus hid it) from one the push service took but
+// never delivered. Best effort: signed out, or offline, it's just not reported.
+async function seen() {
+  try {
+    const sub = await self.registration.pushManager.getSubscription();
+    if (!sub) return;
+    await fetch("/api/notifications/push/seen", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ endpoint: sub.endpoint }),
+    });
+  } catch {
+    // not reported
+  }
+}
+
+function show(title, data) {
+  return self.registration.showNotification(title, {
+    body: data.body || "",
+    // A newer notification from the same rule replaces the old one rather than piling up.
+    tag: data.tag || undefined,
+    renotify: Boolean(data.tag),
+    icon: "/icon-192.png",
+    timestamp: data.ts ? data.ts * 1000 : Date.now(),
+    // An urgent one (the grid going down) stays until it's dismissed.
+    requireInteraction: Boolean(data.urgent),
+    data: { url: data.url || "/" },
+  });
+}
 
 // A tap opens the page it is about, in an open dashboard tab if there is one.
 self.addEventListener("notificationclick", (event) => {

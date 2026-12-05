@@ -12,6 +12,7 @@ import { addDevice, removeDevice, sendTest } from "~/features/notifications/api"
 import type { PushDevice } from "~/features/notifications/types";
 import { InstallPrompt } from "~/features/notifications/components/InstallPrompt";
 import {
+  arrival,
   browserName,
   currentSubscription,
   deviceId,
@@ -26,6 +27,31 @@ import { SettingsSection } from "~/features/settings/components/SettingsSection"
 function when(ts: number): string {
   const d = new Date(ts * 1000);
   return d.toDateString() === new Date().toDateString() ? hhmm(ts) : shortDay.format(d);
+}
+
+const MISSING =
+  "The last one didn't reach it. On a computer the browser has to be running (in the background is fine); on a phone, check battery saving isn't stopping the browser.";
+
+/** A test to this device, followed until it arrives: the page asks again a few times, as the device reports back. */
+function useTestFollow(devices: PushDevice[], mine: string | null | undefined) {
+  const qc = useQueryClient();
+  const [sentAt, setSentAt] = useState<number | null>(null);
+  const [late, setLate] = useState(false);
+  useEffect(() => {
+    if (sentAt == null) return;
+    const timers = [3000, 8000, 15000].map((ms) =>
+      window.setTimeout(() => qc.invalidateQueries({ queryKey: ["notifications"] }), ms),
+    );
+    timers.push(window.setTimeout(() => setLate(true), 16000));
+    return () => timers.forEach((t) => window.clearTimeout(t));
+  }, [sentAt, qc]);
+  const device = devices.find((d) => d.id === mine);
+  const arrived = sentAt != null && device?.last_seen != null && device.last_seen >= sentAt - 5;
+  const sent = (ts: number) => {
+    setLate(false);
+    setSentAt(ts);
+  };
+  return { sent, arrived, late: sentAt != null && late && !arrived };
 }
 
 const failed = (e: unknown, fallback: string) =>
@@ -115,7 +141,11 @@ export function ThisDevice({ publicKey, devices }: { publicKey: string; devices:
       changed();
     },
   });
-  const test = useMutation({ mutationFn: (id: string) => sendTest(id) });
+  const follow = useTestFollow(devices, mine);
+  const test = useMutation({
+    mutationFn: (id: string) => sendTest(id),
+    onMutate: () => follow.sent(Math.floor(Date.now() / 1000)),
+  });
 
   const detail =
     support === null || mine === undefined
@@ -173,7 +203,13 @@ export function ThisDevice({ publicKey, devices }: { publicKey: string; devices:
       {support && support !== "ready" && support !== "ios-install" && <Blocked support={support} />}
       <div aria-live="polite" className="flex flex-col gap-1 empty:hidden">
         {test.isSuccess && test.variables === mine && (
-          <HelpText>Test sent. It should pop up in a few seconds.</HelpText>
+          <HelpText tone={follow.late ? "bad" : undefined}>
+            {follow.arrived
+              ? "It reached this device. If nothing popped up, notifications for this browser are turned off in your phone's or computer's settings, or Focus or Do Not Disturb is on."
+              : follow.late
+                ? "It hasn't reached this device. The push service took it, so reload the page and try again; if it still doesn't come, turn notifications off and on again here."
+                : "Test sent. It should pop up in a few seconds."}
+          </HelpText>
         )}
         {test.isError && test.variables === mine && <HelpText tone="bad">{errorMessage(test.error)}</HelpText>}
         {turnOn.isError && (
@@ -221,8 +257,10 @@ function DeviceRow({ device: d, mine }: { device: PushDevice; mine: boolean }) {
         <span className="text-xs text-ink-muted">
           Added {when(d.created_at)}
           {d.last_sent ? ` · last notified ${when(d.last_sent)}` : " · nothing sent yet"}
+          {arrival(d) === "arrived" && " · it arrived"}
         </span>
         {d.last_error && <span className="text-xs text-bad">{d.last_error}</span>}
+        {arrival(d) === "missing" && <span className="text-xs text-bad">{MISSING}</span>}
         {test.isSuccess && <HelpText>Test sent.</HelpText>}
         {(test.error ?? remove.error) && <HelpText tone="bad">{errorMessage(test.error ?? remove.error)}</HelpText>}
       </div>

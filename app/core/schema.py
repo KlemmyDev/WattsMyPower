@@ -515,6 +515,12 @@ def _notifications(conn: sqlite3.Connection) -> None:
     _push_subscriptions(conn)
 
 
+def _push_seen(conn: sqlite3.Connection) -> None:
+    """When a notification last reached each browser (its service worker reports back), so one the push service took
+    but never delivered can be told apart from one that arrived."""
+    conn.execute("ALTER TABLE push_subscriptions ADD COLUMN last_seen INTEGER")
+
+
 def _api_keys(conn: sqlite3.Connection) -> None:
     """Keys that let other apps read the dashboard's data (app.features.keys): only a hash of each is kept."""
     conn.execute(
@@ -556,6 +562,7 @@ MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
     _grid_events,
     _notifications,
     _api_keys,
+    _push_seen,
 ]
 
 

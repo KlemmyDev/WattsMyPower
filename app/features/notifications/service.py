@@ -8,6 +8,10 @@ What keeps it from being noisy, all of it yours to set:
 - and then no more than once in its cooldown, though it still follows up with an all-clear when it ends;
 - quiet hours hold everything back except the urgent (the grid going down);
 - a limit on how many go out in a day, urgent ones excepted.
+A problem held back by quiet hours or the day's limit isn't lost: if it's still going on once they end, it's told then.
+
+Besides those watched rules there are events (rules.py, kind "event"): things that happen once, such as a car starting
+to charge, told through `event` with the same on/off, channels, quiet hours and limit.
 
 Everything said, and how each channel took it, is kept (the history), so a notification that didn't arrive says why.
 """
@@ -92,6 +96,8 @@ class Notifier:
             settings = self.repo.rules()
             states = self.repo.states()
             for rule in RULES:
+                if rule.kind == "event":
+                    continue
                 cfg = settings.get(rule.id)
                 state = states.get(rule.id) or RuleState(rule.id)
                 if not (cfg.enabled if cfg else rule.enabled):
@@ -99,12 +105,13 @@ class Notifier:
                         self.repo.save_state(RuleState(rule.id, last_fired=state.last_fired))  # switched off: forget
                     continue
                 values = rule.values(cfg.values if cfg else None)
-                before = (state.pending_since, state.active_since, state.last_fired, state.quiet)
+                before = (state.pending_since, state.active_since, state.last_fired, state.quiet, dict(state.data))
                 try:
+                    assert rule.check is not None
                     self._step(rule, values, cfg.channels if cfg else None, rule.check(facts, values), state, now)
                 except Exception:
                     log.exception("Notification rule %s failed", rule.id)
-                if before != (state.pending_since, state.active_since, state.last_fired, state.quiet):
+                if before != (state.pending_since, state.active_since, state.last_fired, state.quiet, state.data):
                     self.repo.save_state(state)
 
     def _step(
@@ -121,6 +128,13 @@ class Notifier:
         cooldown = values.get("cooldown_hours", 0) * 3600
         if check.state == "bad":
             if state.active_since is not None:
+                # Held back by quiet hours or the day's limit when it began, and still going on: tell it now that
+                # they've ended, in today's words (the battery may be lower by now).
+                if state.data.get("held") and self.held_back(int(now), rule.urgent) is None:
+                    state.data = {k: v for k, v in state.data.items() if k != "held"}
+                    self.send_message(
+                        Message("alert", rule.id, check.title, check.message, int(now), rule.urgent), rule, channels
+                    )
                 return
             state.pending_since = state.pending_since or now
             if now - state.pending_since < wait:
@@ -135,15 +149,18 @@ class Notifier:
                 return
             state.quiet = False
             state.last_fired = now
-            self.send_message(
+            results = self.send_message(
                 Message("alert", rule.id, check.title, check.message, int(now), rule.urgent), rule, channels
             )
+            if "held" in results:
+                state.data = {**state.data, "held": True}  # told once the hold ends, if it's still going on
         elif check.state == "ok":
             state.pending_since = None
             if state.active_since is None:
                 return
             lasted = span(max(60, now - state.active_since))
-            quiet, state.active_since, state.quiet = state.quiet, None, False
+            held = bool(state.data.pop("held", None))  # never told about, so no all-clear either
+            quiet, state.active_since, state.quiet = state.quiet or held, None, False
             if rule.resolves and not quiet and check.clear_title:
                 body = f"{check.clear_message} It lasted {lasted}."
                 self.send_message(
@@ -152,24 +169,46 @@ class Notifier:
         elif state.active_since is None:
             state.pending_since = None
 
+    # -- events -------------------------------------------------------------------
+    def event(self, rule_id: str, title: str, body: str, now: float | None = None) -> dict[str, str] | None:
+        """Tell of something that happened (an "event" rule, such as a car starting to charge), if that rule is on.
+        Returns how each channel took it, or None if the rule is off."""
+        rule = BY_ID[rule_id]
+        cfg = self.repo.rules().get(rule_id)
+        if not (cfg.enabled if cfg else rule.enabled):
+            return None
+        ts = int(self.clock() if now is None else now)
+        with self._lock:
+            return self.send_message(
+                Message("notice", rule.id, title, body, ts, rule.urgent), rule, cfg.channels if cfg else None
+            )
+
+    def rule_values(self, rule_id: str) -> dict[str, float]:
+        """A rule's numbers, as saved or its defaults."""
+        cfg = self.repo.rules().get(rule_id)
+        return BY_ID[rule_id].values(cfg.values if cfg else None)
+
     # -- sending ------------------------------------------------------------------
+    def held_back(self, now: int, urgent: bool = False) -> str | None:
+        """Why a notification sent now would be held back (quiet hours, the day's limit), or None if it would go."""
+        if urgent:
+            return None
+        options = self.repo.options()
+        if in_quiet(options["quiet"], now):
+            return "Quiet hours"
+        lt = time.localtime(now)
+        midnight = int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1)))
+        if self.repo.sent_since(midnight) >= int(options["daily_cap"]):
+            return "Daily limit reached"
+        return None
+
     def send_message(self, msg: Message, rule: Rule | None, channels: list[str] | None = None) -> dict[str, str]:
         """Send through the chosen channels (all by default), unless quiet hours or the day's limit hold it back,
         and record how each took it."""
         now = msg.ts
-        options = self.repo.options()
-        if not msg.urgent and msg.event != "test":
-            held = None
-            if in_quiet(options["quiet"], now):
-                held = "Quiet hours"
-            else:
-                lt = time.localtime(now)
-                midnight = int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1)))
-                if self.repo.sent_since(midnight) >= int(options["daily_cap"]):
-                    held = "Daily limit reached"
-            if held:
-                self.repo.add_history(now, msg.rule, "held", msg.title, msg.body, {"held": held})
-                return {"held": held}
+        if msg.event != "test" and (held := self.held_back(now, msg.urgent)):
+            self.repo.add_history(now, msg.rule, "held", msg.title, msg.body, {"held": held})
+            return {"held": held}
         url = rule.page if rule else "/"
         wanted = [c for c in CHANNELS if channels is None or c in channels]
         results: dict[str, str] = {}
@@ -224,6 +263,7 @@ class Notifier:
                     "description": r.description,
                     "enabled": cfg.enabled if cfg else r.enabled,
                     "urgent": r.urgent,
+                    "kind": r.kind,
                     "channels": cfg.channels if cfg else None,
                     "settings": [
                         {"key": s.key, "label": s.label, "unit": s.unit, "min": s.min, "max": s.max, "step": s.step}

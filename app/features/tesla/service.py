@@ -48,6 +48,7 @@ from app.features.car import service as car_service
 from app.features.car.service import HEX as PAINT_HEX
 from app.features.car.service import CarService, NoSuchCar
 from app.features.live.service import LiveService
+from app.features.notifications.ev import ChargeAlerts, Charged, ChargeNow
 from app.features.settings.store import SettingsStore
 from app.features.tesla import bluetooth, control, details, history
 from app.features.tesla.bluetooth import BluetoothClient, Radio
@@ -159,6 +160,7 @@ class TeslaService:
         radio: Radio | None = None,
         clock: Callable[[], float] = time.time,
         spawn: Callable[[Callable[[], None]], None] = _spawn,
+        notifier: Any = None,
     ):
         self.config = config
         self.db = db
@@ -192,6 +194,11 @@ class TeslaService:
         self.history = History(db)  # each car's in and out (app.features.tesla.history)
         self._tracks: dict[str, dict[str, Any]] | None = None  # TRACK_KEY, once loaded
         self._charge_tick: dict[str, float] = {}  # vin -> when its charging was last counted
+        # Telling you when a car starts and stops charging (app.features.notifications.ev), given the Notifier.
+        self.charge_alerts = ChargeAlerts(db, notifier) if notifier is not None else None
+        # vin -> "start" / "stop" -> (when, why): the last reason the dashboard started or stopped it (or saw it done),
+        # for the notification about it.
+        self._why: dict[str, dict[str, tuple[float, str]]] = {}
         self._task: asyncio.Task[None] | None = None
         self._wake: asyncio.Event | None = None
 
@@ -591,6 +598,9 @@ class TeslaService:
                 raise TeslaSetupError(
                     "The car didn't take the command. It might be out of range, so try again shortly.", 502
                 )
+            if action in ("start", "stop"):
+                said = "started from the dashboard" if action == "start" else "stopped from the dashboard"
+                self._why.setdefault(vin, {})[action] = (now, said)
             if hold and c["vehicles"][vin]["control"]["mode"] != "off":
                 mem.hold, mem.hold_at = hold, now
                 text += ". The dashboard takes over again once it's unplugged"
@@ -1101,6 +1111,8 @@ class TeslaService:
             "amps": f"{d.amps} A: {d.why}",
         }[d.action]
         self._note(vin, text, "solar")
+        if d.action in ("start", "stop"):
+            self._why.setdefault(vin, {})[d.action] = (now, d.why)
         self._next_read = min(self._next_read, max(self._retry_at, self.clock() + AFTER_COMMAND))
 
     def _steer(self, vin: str, v: dict[str, Any], client: Client) -> None:
@@ -1128,6 +1140,7 @@ class TeslaService:
         if mem.hold is None and (why := control.taken_over(s, mem, now)):
             mem.hold, mem.hold_at = why, now
             self._note(vin, f"{why}. The dashboard takes over again once it's unplugged", "manual")
+            self._why.setdefault(vin, {})["start" if s.charging else "stop"] = (now, why)
             self._remember(vin, mem)
             return
         if mem.hold is not None:
@@ -1229,6 +1242,45 @@ class TeslaService:
             tracks[vin] = t
             self._put(TRACK_KEY, tracks)
         self._charging(vin, s)
+        self._tell(vin, s)
+
+    def _tell(self, vin: str, s: CarState) -> None:
+        """Tell you when the car starts or stops charging, if those notifications are on."""
+        if self.charge_alerts is None or not s.charging_state:  # nothing read of its charge yet
+            return
+        now = self.clock()
+        start, stop = (self._why.get(vin) or {}).get("start"), (self._why.get(vin) or {}).get("stop")
+        # The dashboard's reason, while it's fresh: a start's for the next few reads; a stop's through the wait before
+        # "stopped" is told (at most an hour).
+        reason = start if s.charging else stop
+        why = reason[1] if reason and now - reason[0] <= (600 if s.charging else 5400) else None
+        spec = self._charger(vin)
+        kw = control.car_watts(s, spec) / 1000 if spec and s.charging else s.power_kw
+        c = ChargeNow(
+            charging=s.charging,
+            plugged=s.plugged,
+            full=s.full,
+            soc=s.soc,
+            limit=s.limit,
+            kw=kw or None,
+            amps=s.actual_amps or s.request_amps,
+            at_home=s.at_home,
+            why=why,
+        )
+        try:
+            self.charge_alerts.observe(vin, s.name or "Your Tesla", c, now, lambda since: self._charged(vin, since, s))
+        except Exception:
+            log.exception("Telling you about a Tesla's charging failed")
+
+    def _charged(self, vin: str, since: int, s: CarState) -> Charged | None:
+        """What the charges since `since` put in: as counted at home (with the share from solar), else as the car
+        says (charging away)."""
+        charges = [x for x in self.history.sessions(vin, since, int(self.clock()) + 1) if x["kind"] == "charge"]
+        kwh = sum(x["kwh"] or 0 for x in charges)
+        if kwh > 0:
+            grid = sum(x["grid_kwh"] or 0 for x in charges)
+            return Charged(round(kwh, 1), max(0.0, 1 - grid / kwh))
+        return Charged(s.energy_added) if s.energy_added else None
 
     def _charging(self, vin: str, s: CarState) -> None:
         """Count what the car draws while charging at home (ev_energy, and the charge's session), and end the

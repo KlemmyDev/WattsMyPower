@@ -81,6 +81,12 @@ async def subscribe(svc: ServicesDep, body: JsonBody):
     return await _run(svc.notifications.push.subscribe, body)
 
 
+@router.post("/push/seen")
+async def seen(svc: ServicesDep, body: JsonBody):
+    """A notification reached a browser (its service worker, sw.js, says): {"endpoint": its subscription's address}."""
+    return {"known": await _run(svc.notifications.push.seen, body)}
+
+
 @router.delete("/push/devices/{device}")
 async def unsubscribe(svc: ServicesDep, device: str):
     return {"removed": await _run(svc.notifications.push.remove, device)}

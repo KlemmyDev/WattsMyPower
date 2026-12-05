@@ -85,12 +85,17 @@ class Rule:
     id: str
     name: str
     description: str
-    check: Callable[[Facts, Values], Check]
+    # How a "condition" rule answers each look (None for an "event" rule, which is told something happened instead:
+    # Notifier.event).
+    check: Callable[[Facts, Values], Check] | None
     settings: tuple[Setting, ...] = ()
     enabled: bool = True
     urgent: bool = False  # shown until dismissed, and let through quiet hours and the daily limit
     resolves: bool = True  # when it clears, a follow-up says so
     page: str = "/"  # where a tap goes
+    # "condition": watched each poll, with a debounce, cooldown and all-clear. "event": something that happened
+    # (a car started charging), told once as it's reported.
+    kind: Literal["condition", "event"] = "condition"
 
     def values(self, saved: dict[str, Any] | None = None) -> Values:
         """The rule's settings: saved values (kept within their limits), else the defaults."""
@@ -244,6 +249,27 @@ RULES: tuple[Rule, ...] = (
         inverter_offline,
         (wait(10), cooldown(6)),
         page="/",
+    ),
+    Rule(
+        "ev_charge_started",
+        "EV started charging",
+        "Tells you when an electric car starts charging: its level, how fast and why. Once a charge, not each time a"
+        " cloud pauses it.",
+        None,
+        page="/ev",
+        resolves=False,
+        kind="event",
+    ),
+    Rule(
+        "ev_charge_stopped",
+        "EV stopped charging",
+        "Tells you when an electric car stops charging: the level it reached, why, and how much came from solar. Straight"
+        " away when it's full or unplugged; otherwise once it's stayed stopped for the minutes you set.",
+        None,
+        (Setting("minutes", "Once it's stayed stopped for", "minutes", 0, 60, 10),),
+        page="/ev",
+        resolves=False,
+        kind="event",
     ),
 )
 BY_ID = {r.id: r for r in RULES}

@@ -11,6 +11,8 @@ export type Rule = {
   enabled: boolean;
   /** Shown until dismissed, and let through quiet hours and the day's limit. */
   urgent: boolean;
+  /** "condition": watched, with a wait, cooldown and all-clear. "event": told once as it happens (a car charging). */
+  kind: "condition" | "event";
   /** Which channels it uses; null: all of them. */
   channels: Channel[] | null;
   settings: RuleSetting[];
@@ -32,6 +34,8 @@ export type PushDevice = {
   created_at: number;
   last_sent: number | null;
   last_error: string | null;
+  /** When one last reached the device, as its service worker said; null if it never has (or its worker predates this). */
+  last_seen: number | null;
 };
 
 export type Options = {
@@ -44,7 +48,7 @@ export type HistoryEntry = {
   id: number;
   ts: number;
   rule: string | null;
-  event: "alert" | "resolved" | "held" | "test";
+  event: "alert" | "resolved" | "notice" | "held" | "test";
   title: string;
   body: string;
   results: Record<string, string>;
