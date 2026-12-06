@@ -1934,6 +1934,125 @@ def test_a_busy_car_is_not_tried_again_and_the_error_says_why(monkeypatch: pytes
     assert TeslaError("x", busy=True).__reduce__()[1][-1] is True  # survives a process of its own (a Mac)
 
 
+def test_a_car_that_wont_connect_is_forgotten_by_bluez_before_trying_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The car took the connection and dropped it as its services were looked up: BlueZ's record of it is stale
+    # (its services from before a software update, say). It's forgotten before the next try, which finds it afresh.
+    import bleak
+    import tesla_fleet_api.tesla.bluetooth as tb
+    from bleak.exc import BleakError
+    from tesla_fleet_api.exceptions import BluetoothTransportError
+
+    path = "/org/bluez/hci0/dev_30_AF_7E_F2_62_7E"
+    said: list[str] = []
+    stale = [True]  # the first connect fails
+
+    class Scanner:
+        def __init__(self, hear: Any) -> None:
+            self.hear = hear
+
+        async def start(self) -> None:
+            dev = SimpleNamespace(name=None, details={"path": path, "props": {}})
+            self.hear(dev, SimpleNamespace(local_name=bluetooth.ble_name(VIN), rssi=-70))
+
+        async def stop(self) -> None: ...
+
+    class Car:
+        client = None
+
+        async def connect(self) -> None:
+            said.append("connect")
+            if stale:
+                stale.pop()
+                raise BluetoothTransportError() from BleakError("failed to discover services, device disconnected")
+
+        async def disconnect(self) -> None: ...
+
+    async def forget(p: str) -> None:
+        said.append(f"forget {p}")
+
+    monkeypatch.setattr(bleak, "BleakScanner", Scanner)
+    monkeypatch.setattr(
+        tb, "TeslaBluetooth", lambda: SimpleNamespace(vehicles=SimpleNamespace(create=lambda *a, **k: Car()))
+    )
+    monkeypatch.setattr(bluetooth, "_forget", forget)
+    key = bluetooth.new_key()
+
+    async def then(c: Any) -> str:
+        return "read"
+
+    assert bluetooth._converse(lambda: bluetooth._talk(VIN, key, then, wake=False), lambda _: None) == "read"
+    assert said == ["connect", f"forget {path}", "connect"]
+
+    # Connected, but it went wrong while talking: BlueZ's record isn't why, so it's kept.
+    said.clear()
+
+    async def drops(c: Any) -> str:
+        bluetooth._step("reading the charge")
+        raise BluetoothTransportError() from BleakError("disconnected")
+
+    with pytest.raises(TeslaError):
+        bluetooth._converse(lambda: bluetooth._talk(VIN, key, drops, wake=False), lambda _: None)
+    assert not any(s.startswith("forget") for s in said)
+
+
+def test_forgetting_the_car_has_bluez_remove_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    # As `bluetoothctl remove` does: any connection BlueZ holds to it let go, and its record removed from the adapter.
+    import asyncio
+    import sys
+
+    import bleak_retry_connector
+    import bleak_retry_connector.bleak_manager as manager_module
+    from bleak_retry_connector import const
+
+    path = "/org/bluez/hci1/dev_30_AF_7E_F2_62_7E"
+    calls: list[Any] = []
+
+    class Message:
+        def __init__(self, **kw: Any) -> None:
+            self.kw = kw
+
+    class Bus:
+        async def call(self, m: Message) -> Any:
+            calls.append(m.kw)
+            return SimpleNamespace(message_type="return")
+
+    async def stale(address: str) -> None:
+        calls.append(("stale", address))
+
+    async def manager() -> Any:
+        return SimpleNamespace(_bus=Bus())
+
+    monkeypatch.setitem(sys.modules, "dbus_fast", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "dbus_fast.message", SimpleNamespace(Message=Message))
+    monkeypatch.setitem(sys.modules, "dbus_fast.constants", SimpleNamespace(MessageType=SimpleNamespace(ERROR="error")))
+    monkeypatch.setattr(bleak_retry_connector, "close_stale_connections_by_address", stale)
+    monkeypatch.setattr(manager_module, "get_global_bluez_manager_with_timeout", manager)
+    monkeypatch.setattr(const, "IS_LINUX", True)
+
+    asyncio.run(bluetooth._forget(path))
+    assert calls == [
+        ("stale", "30:AF:7E:F2:62:7E"),
+        {"destination": "org.bluez", "path": "/org/bluez/hci1", "interface": "org.bluez.Adapter1",
+         "member": "RemoveDevice", "signature": "o", "body": [path]},
+    ]  # fmt: skip
+
+    # Off Linux (no BlueZ), or with no record to go on: nothing.
+    calls.clear()
+    asyncio.run(bluetooth._forget("hci0"))
+    monkeypatch.setattr(const, "IS_LINUX", False)
+    asyncio.run(bluetooth._forget(path))
+    assert calls == []
+
+    # BlueZ going wrong doesn't raise: what went wrong connecting is what's said.
+    monkeypatch.setattr(const, "IS_LINUX", True)
+
+    async def broken(address: str) -> None:
+        raise OSError("no D-Bus")
+
+    monkeypatch.setattr(bleak_retry_connector, "close_stale_connections_by_address", broken)
+    asyncio.run(bluetooth._forget(path))
+
+
 def test_the_link_is_held_open_while_the_car_is_plugged_in_by_day(monkeypatch: pytest.MonkeyPatch) -> None:
     import bleak
     import tesla_fleet_api.tesla.bluetooth as tb
