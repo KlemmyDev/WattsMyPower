@@ -39,7 +39,9 @@ one (the scan) reaches nothing in it, so the service looks for an away car often
 
 Each read or command is one conversation: find the car, connect, talk, disconnect; one at a time with anything else
 on the radio (app.core.bluetooth). One whose link couldn't be made, or dropped before anything reached the car, is had
-again once from the start (ATTEMPTS). Everything here is blocking.
+again once from the start (ATTEMPTS). One that couldn't connect has BlueZ forget the car first (_forget), so a stale
+record of it (its services from before a software update, or a link never let go of) can't fail every try after.
+Everything here is blocking.
 
 A Tesla takes only a few Bluetooth connections at once (about three), and each phone or watch with its key holds one
 while it's near the car. With them all taken the car still broadcasts, but won't take another: connecting waits its
@@ -57,6 +59,7 @@ import asyncio
 import concurrent.futures
 import contextlib
 import contextvars
+import functools
 import hashlib
 import itertools
 import logging
@@ -91,6 +94,7 @@ BUSY_MESSAGE = (
     "with its key uses one while it's nearby. Once one moves out of range, the dashboard can connect."
 )
 HANG_UP_SECONDS = 5.0  # to disconnect once done: what was read stands whether or not it went cleanly
+FORGET_SECONDS = 10.0  # for BlueZ to forget the car after connecting failed (_forget)
 # Seconds the car isn't woken again after it didn't wake, by how many times in a row it hasn't (the last for any more).
 WAKE_BACKOFF = (60, 180, 600, 1800)
 WAKE_SECONDS = 60.0  # for the car to wake: its infotainment computer can take a while to come up after a long sleep
@@ -541,6 +545,50 @@ async def _hang_up(vin: str, car: Any) -> None:
         log.info("Tesla over Bluetooth: disconnecting went wrong (%s: %s)", type(e).__name__, e)
 
 
+async def _forget(path: str) -> None:
+    """Have BlueZ forget the car (`path`, its D-Bus object: /org/bluez/hci0/dev_30_AF_…), as `bluetoothctl remove`
+    does, after connecting to it failed. BlueZ keeps what it learned of a car: the services it last found on it
+    (reused when connecting, rather than asked for again), and sometimes a connection it never let go of. After the
+    car's changed (a software update while it was away, say), or a link that dropped half-made, connecting can then
+    fail every time until it's forgotten: the car takes the connection and drops it as its services are looked up
+    ("failed to discover services, device disconnected"), or connecting waits its full time. Forgotten, it's found
+    afresh by the next conversation's scan. Only the server's own record goes: the car still knows the key, so
+    nothing needs pairing again. Linux only (BlueZ); never raises."""
+    from bleak_retry_connector import const
+
+    if not const.IS_LINUX or not path.startswith("/org/bluez/") or "/dev_" not in path:
+        return
+    from bleak_retry_connector import close_stale_connections_by_address
+    from bleak_retry_connector.bleak_manager import get_global_bluez_manager_with_timeout
+    from dbus_fast.constants import MessageType
+    from dbus_fast.message import Message
+
+    address = path.rsplit("/dev_", 1)[1].replace("_", ":")
+    try:
+        async with asyncio.timeout(FORGET_SECONDS):
+            await close_stale_connections_by_address(address)  # on any adapter
+            manager = await get_global_bluez_manager_with_timeout()
+            if (bus := getattr(manager, "_bus", None)) is None:
+                log.info("Tesla over Bluetooth: couldn't forget the car (BlueZ not reached)")
+                return
+            reply = await bus.call(
+                Message(
+                    destination="org.bluez",
+                    path=path.rsplit("/", 1)[0],
+                    interface="org.bluez.Adapter1",
+                    member="RemoveDevice",
+                    signature="o",
+                    body=[path],
+                )
+            )
+        if reply is not None and reply.message_type == MessageType.ERROR:
+            log.info("Tesla over Bluetooth: forgetting the car went wrong (%s)", reply.error_name)
+        else:
+            log.info("Tesla over Bluetooth: had BlueZ forget the car (%s), to find it afresh", address)
+    except Exception as e:  # what went wrong connecting still stands
+        log.info("Tesla over Bluetooth: forgetting the car went wrong (%s: %s)", type(e).__name__, e)
+
+
 async def _talk(
     vin: str, key: str, then: Callable[[Any], Any], *, wake: bool, hold: Callable[[Any], bool] | None = None
 ) -> Any:
@@ -590,6 +638,7 @@ async def _talk(
             adapter = str(details.get("path") or "").split("/")[3:4]
             kind = (details.get("props") or {}).get("AddressType")
             talk["via"] = ", ".join([*adapter, *([f"{kind} address"] if kind else [])])  # "hci0, public address"
+            talk["path"] = details.get("path")  # BlueZ's record of it, to forget should connecting fail (_forget)
         heard.set_result(device)
 
     _step("listening for the car")
@@ -695,6 +744,11 @@ def _converse(coro: Callable[[], Any], sleep: Callable[[float], None] = time.sle
             log.info("Tesla over Bluetooth: %s after %.1f s (%s; signal %s; %s)%s", type(e).__name__,
                      time.monotonic() - start, _timings(talk), signal(talk["rssi"]), talk.get("via") or "adapter unknown",
                      _cause(e, talk))  # fmt: skip
+            path = talk.get("path")
+            if isinstance(e, BluetoothTransportError) and talk["step"] == "connecting" and isinstance(path, str):
+                # BlueZ's stale idea of the car can be why: forgotten, the next try (or read) finds it afresh.
+                with contextlib.suppress(Exception):
+                    _run(functools.partial(_forget, path))
             if isinstance(e, BluetoothTransportError) and attempt < ATTEMPTS and not _busy(talk):
                 sleep(RETRY_PAUSE)  # (a busy car won't take the next try either: not had)
                 continue
