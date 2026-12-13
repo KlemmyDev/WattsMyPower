@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { getRouteApi } from "@tanstack/react-router";
+import { useEffect, useState } from "react";
 import { errorMessage } from "~/features/common/api/utils";
 import { Button } from "~/features/common/ui/components/Button";
 import { Field, HelpText, Input } from "~/features/common/ui/components/Field";
@@ -11,6 +12,8 @@ import { keysQuery, makeKey, removeKey } from "~/features/developers/api";
 import type { ApiKey, KeyScope, NewKey } from "~/features/developers/types";
 import { OptionList, OptionRow, SettingsSection } from "~/features/settings/components/SettingsSection";
 import { SettingsPageHeader } from "~/features/settings/components/SubPageHeader";
+
+const route = getRouteApi("/_app/settings/developers");
 
 /** Settings → Developers: keys that let other apps on your network read your energy data (and nothing more). */
 export function DeveloperSettings() {
@@ -119,6 +122,7 @@ function NewKeyCard({ made }: { made: NewKey }) {
     }
   };
   const example = `curl -H "Authorization: Bearer ${made.key}" ${window.location.origin}/api/v1/live`;
+  const mcp = `${window.location.origin}/api/v1/mcp`;
   return (
     <div className="flex flex-col gap-3 rounded-2xl bg-good-subtle p-4" role="status">
       <span className="text-[15px] font-semibold">Your new key for {made.name}</span>
@@ -135,13 +139,22 @@ function NewKeyCard({ made }: { made: NewKey }) {
       <HelpText>
         To try it: <code className="break-all">{example}</code>
       </HelpText>
+      <HelpText>
+        For an AI assistant such as Quill, its MCP server is at <code className="break-all">{mcp}</code>, with the key
+        sent as the Authorization header.
+      </HelpText>
     </div>
   );
 }
 
 function MakeKey({ scopes, onMade }: { scopes: KeyScope[]; onMade: (key: NewKey) => void }) {
   const qc = useQueryClient();
-  const [name, setName] = useState("");
+  const asked = route.useSearch().name;
+  const [name, setName] = useState(asked ?? "");
+  useEffect(() => {
+    // Sent here by an app to make its key: start at the form.
+    if (asked) document.getElementById("h-make-key")?.scrollIntoView({ block: "start" });
+  }, [asked]);
   const [picked, setPicked] = useState<Set<string>>(() => new Set(scopes.filter((s) => s.default).map((s) => s.id)));
   const make = useMutation({
     mutationFn: makeKey,

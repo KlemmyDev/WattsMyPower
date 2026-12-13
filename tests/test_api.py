@@ -35,7 +35,14 @@ def test_status_before_the_first_reading(client: TestClient) -> None:
     assert body["snapshot"] is None and body["mock"] is True
     assert body["system"]["tariff"]["type"] == "flat"
     assert body["app"] == {"version": VERSION, "release": RELEASE, "commit": COMMIT}
-    assert client.get("/healthz").json() == {"ok": True, "inverter_fresh": False, "error": None, "version": VERSION}
+    assert client.get("/healthz").json() == {
+        "ok": True,
+        "app": "WattsMyPower",
+        "inverter_fresh": False,
+        "error": None,
+        "version": VERSION,
+        "mcp": "/api/v1/mcp",
+    }
 
 
 def test_tariff_errors_are_readable(client: TestClient) -> None:

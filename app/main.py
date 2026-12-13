@@ -39,6 +39,7 @@ from app.features.keys.router import router as keys_router
 from app.features.keys.router import v1 as keys_v1_router
 from app.features.live.router import health_router
 from app.features.live.router import router as live_router
+from app.features.mcp.router import router as mcp_router
 from app.features.meter.router import router as meter_router
 from app.features.notifications.router import router as notifications_router
 from app.features.onboarding.router import router as onboarding_router
@@ -58,6 +59,7 @@ ROUTERS = [
     embed_router,
     keys_router,
     keys_v1_router,
+    mcp_router,
     notifications_router,
     live_router,
     readings_router,
