@@ -49,4 +49,12 @@ async def stream(request: Request, svc: ServicesDep) -> StreamingResponse:
 async def healthz(svc: ServicesDep):
     live = svc.live
     fresh = live.last_success and time.time() - live.last_success < max(120, svc.config.poll_interval * 6)
-    return {"ok": True, "inverter_fresh": bool(fresh), "error": live.last_error, "version": VERSION}
+    # `app` and `mcp` let an assistant on the network (Quill) find WattsMyPower and its MCP server without a key.
+    return {
+        "ok": True,
+        "app": "WattsMyPower",
+        "inverter_fresh": bool(fresh),
+        "error": live.last_error,
+        "version": VERSION,
+        "mcp": "/api/v1/mcp",
+    }

@@ -11,6 +11,10 @@ Everything below is new. When it's released, this heading becomes the beta's ver
 
 ### Added
 
+- **AI assistants can read your energy data (MCP).** WattsMyPower is a Model Context Protocol server at `/api/v1/mcp`,
+  so an assistant on your network, such as Quill, can answer "how much did the panels make this week?" or "what did
+  yesterday cost?". It uses an API key from **Settings → Developers**, sees only what that key may read, and can't
+  change anything. Quill finds WattsMyPower on the network by itself.
 - **Reading the inverters on your own network.** A separate collector reads a Sungrow SH hybrid (and its battery and
   grid meter) over Modbus TCP through its WiNet-S or WiNet-S2 dongle every minute, with no cloud in between, and keeps
   the raw registers. An optional second, older Sungrow SG-D string inverter (an AC-coupled system) is read through its

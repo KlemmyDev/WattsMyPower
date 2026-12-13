@@ -51,7 +51,34 @@ All under `/api/v1`, all `GET`:
 - `forecast`, `insights`.
 - `system`: `{system, settings, storage}`.
 
+## For AI assistants (MCP)
+
+WattsMyPower is also a [Model Context Protocol](https://modelcontextprotocol.io) server, so an AI assistant on your
+network, such as Quill, can answer questions about your energy. It's at `POST /api/v1/mcp` (streamable HTTP; each
+request gets a plain JSON answer, and no session is kept) and wants a key like the rest of `/api/v1`, as
+`Authorization: Bearer wmp_…`.
+
+An assistant only sees the tools for what its key may read, and every tool only reads (each is marked `readOnlyHint`):
+
+| Tool | Needs | What it gives |
+| --- | --- | --- |
+| `get_status` | any key | Whether the inverter is answering, what the key may read, and the time (`ping`). |
+| `get_live_power`, `get_today` | `live:read` | As `live` and `today`. |
+| `get_power_history` | `history:read` | As `history`, summarised to 48 points unless it asks for more (up to 500). |
+| `get_daily_totals` | `history:read` | As `daily`, the last 30 days unless told otherwise. |
+| `get_costs`, `get_tariff`, `get_bills` | `costs:read` | As `costs`, `tariff` and `bills`. |
+| `get_forecast`, `get_insights` | `forecast:read`, `insights:read` | As `forecast` and `insights`. |
+| `get_system` | `system:read` | As `system`. |
+
+Times can be given as a date (`2026-12-01`, in the house's time zone; as `end` it means the end of that day), a date
+and time, unix seconds, or `days` back. A browser page from another website can't use it (its `Origin` is refused).
+
+**Finding it.** `GET /healthz` needs no key and answers `"app": "WattsMyPower"` with the MCP server's path (`"mcp":
+"/api/v1/mcp"`), which is how Quill finds WattsMyPower on the network. `/settings/developers?name=Quill` opens the
+Developers page with the new key's name filled in.
+
 The keys themselves are made and removed through `GET /api/keys`, `POST /api/keys` (`{"name": "Home Hub", "scopes":
 ["live:read"]}`; leave `scopes` out for the defaults) and `DELETE /api/keys/{id}`, which need a signed-in browser.
 
-Changes are made in `app/features/keys/`; the tests are in `tests/test_api_keys.py`.
+Changes are made in `app/features/keys/` and `app/features/mcp/`; the tests are in `tests/test_api_keys.py` and
+`tests/test_mcp.py`.
