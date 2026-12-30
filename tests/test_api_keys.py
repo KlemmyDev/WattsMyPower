@@ -140,3 +140,17 @@ def test_a_key_works_when_sign_in_is_off_too(config: Config) -> None:
         key = make(c, "Open", ["live:read"]).json()["key"]
         assert c.get("/api/v1/live").status_code == 401, "the read-only API always wants a key"
         assert c.get("/api/v1/live", headers=bearer(key)).status_code == 200
+
+
+def test_devices_and_rooms_are_only_read_by_a_key_given_them_and_nothing_is_switched(client: TestClient) -> None:
+    made = make(client).json()
+    assert "devices:read" not in made["scopes"], "off unless it's ticked: the names can say who lives there"
+    allowed = make(client, "Wall screen", ["devices:read"]).json()["key"]
+    another_app(client)
+    assert client.get("/api/v1/devices").status_code == 401
+    refused = client.get("/api/v1/devices", headers=bearer(made["key"]))
+    assert refused.status_code == 403 and "devices and rooms" in refused.json()["detail"]
+    body = client.get("/api/v1/devices", headers=bearer(allowed)).json()
+    assert body["devices"] == [] and body["step"] == 300
+    assert client.get("/api/v1/live", headers=bearer(allowed)).status_code == 403
+    assert client.post("/api/home/devices/1/switch", json={"on": False}, headers=bearer(allowed)).status_code == 401

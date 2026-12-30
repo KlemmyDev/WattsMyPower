@@ -41,12 +41,17 @@ SCOPES: dict[str, tuple[str, str]] = {
         "Insights",
         "Self-sufficiency, battery health, when grid power is used and how the panels perform.",
     ),
+    "devices:read": (
+        "Devices and rooms",
+        "The name and room of each appliance and smart plug, its power right now and what it has used today.",
+    ),
     "system:read": (
         "System details",
         "The system's size and inverter, the saved location and street, and how much the database holds.",
     ),
 }
-# What a new key is given unless changed: everything but the system details, which include where the house is.
+# What a new key is given unless changed: everything but the system details, which include where the house is, and the
+# devices, whose names can say who lives there and what they're doing.
 DEFAULT_SCOPES = ("live:read", "history:read", "costs:read", "forecast:read", "insights:read")
 
 
