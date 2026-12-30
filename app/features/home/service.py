@@ -30,11 +30,13 @@ from typing import Any
 
 from app.core.config import Config
 from app.core.database import Database
+from app.core.schema import ROLLUP
 from app.features.home import estimate, rules
 from app.features.home.energy import MAX_W, Meter, step
 from app.features.home.registry import INTEGRATIONS
 from app.features.home.repository import Account, Device, HomeRepository
 from app.features.home.types import CATEGORIES, KINDS, Hints, Integration, IntegrationError, Reading
+from app.features.readings.repository import KWH_PER_W_ROLLUP
 
 log = logging.getLogger(__name__)
 
@@ -112,6 +114,42 @@ class HomeService:
             "devices": [self._device_view(d, accounts, last.get(d.id), usual.get(d.id)) for d in devices],
             "rooms": [{"name": r.name, "color": r.color, "icon": r.icon} for r in self.repo.rooms()],
         }
+
+    def today(self, start: int) -> dict[str, Any]:
+        """Each device shown on the Home page, for another app to show: its name and room, what it's drawing now, and
+        what it has used since `start` (when today began), in all and by each 5 minutes (average W; None where it
+        wasn't read). Only what's named here is shared: never an account, or anything an integration keeps."""
+        accounts = {a.integration: a for a in self.repo.accounts()}
+        last = self.repo.last_runs()
+        end = int(self.clock()) + 1
+        usual = estimate.typical(self.repo.runs(end - 1 - estimate.LOOKBACK_DAYS * 86400, end))
+        used: dict[int, dict[int, float]] = {}
+        for ts, device, kwh in self.repo.energy(start, end):
+            used.setdefault(device, {})[ts] = kwh
+        times = list(range(start, end, ROLLUP))
+        out = []
+        for d in self.repo.devices():
+            if d.hidden:
+                continue
+            now = self._device_view(d, accounts, last.get(d.id), usual.get(d.id))["now"] or {}
+            fresh = bool(now) and not now.get("stale")
+            mine = used.get(d.id, {})
+            out.append(
+                {
+                    "id": d.id,
+                    "name": d.name,
+                    "kind": d.kind,
+                    "room": d.group,
+                    "at": now.get("at"),
+                    "online": fresh and bool(now.get("online")),
+                    "running": bool(now.get("running")) if fresh else None,
+                    "power_w": now.get("power_w") if fresh else None,
+                    "estimated": fresh and bool(now.get("estimated")),
+                    "today_kwh": round(sum(mine.values()), 3) if mine else None,
+                    "today_w": [round(mine[ts] / KWH_PER_W_ROLLUP) if ts in mine else None for ts in times],
+                }
+            )
+        return {"start": start, "step": ROLLUP, "devices": out}
 
     def _integration_view(
         self, cls: type[Integration], account: Account | None, devices: list[Device]

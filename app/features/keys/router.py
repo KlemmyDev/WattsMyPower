@@ -93,6 +93,11 @@ def _live(svc: ServicesDep) -> dict[str, Any]:
     return {k: v for k, v in svc.live.status().items() if k not in ("system", "app", "ev")}
 
 
+def _midnight() -> int:
+    """When today began."""
+    return int(time.mktime(time.strptime(time.strftime("%Y-%m-%d"), "%Y-%m-%d")))
+
+
 @v1.get("/ping")
 async def ping(svc: ServicesDep, key: KeyDep):
     """Who the key is, what it may read, and whether the inverter is answering."""
@@ -118,7 +123,7 @@ async def today(svc: ServicesDep, key: Annotated[ApiKey, Depends(reading("live:r
     """One answer for a widget: the live figures, and (if the key may read costs) today's cost and savings."""
     out: dict[str, Any] = {"live": _live(svc)}
     if "costs:read" in key.scopes:
-        start = int(time.mktime(time.strptime(time.strftime("%Y-%m-%d"), "%Y-%m-%d")))
+        start = _midnight()
         t, tables = svc.tariffs.current()
         days = await asyncio.to_thread(
             daily_costs, svc.readings, t, tables, start, int(time.time()) + 1, svc.meter, svc.amber.repo
@@ -195,6 +200,12 @@ async def forecast(svc: ServicesDep, key: Annotated[ApiKey, Depends(reading("for
 async def insights(svc: ServicesDep, key: Annotated[ApiKey, Depends(reading("insights:read"))]):
     live = svc.live
     return await asyncio.to_thread(svc.insights.build, live.latest, live.battery_kwh(), live.reserve())
+
+
+@v1.get("/devices")
+async def devices(svc: ServicesDep, key: Annotated[ApiKey, Depends(reading("devices:read"))]):
+    """Each appliance and smart plug on the Home page: its room, what it's drawing now and what it has used today."""
+    return await asyncio.to_thread(svc.home.today, _midnight())
 
 
 @v1.get("/system")

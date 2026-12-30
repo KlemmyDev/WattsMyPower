@@ -15,6 +15,9 @@ Everything below is new. When it's released, this heading becomes the beta's ver
   so an assistant on your network, such as Quill, can answer "how much did the panels make this week?" or "what did
   yesterday cost?". It uses an API key from **Settings → Developers**, sees only what that key may read, and can't
   change anything. Quill finds WattsMyPower on the network by itself.
+- **Other apps can show what each room is using.** An API key can be given **Devices and rooms**, to read each
+  appliance's and smart plug's room, its power right now and what it has used today. It's off unless you tick it, and it
+  can't switch anything.
 - **Reading the inverters on your own network.** A separate collector reads a Sungrow SH hybrid (and its battery and
   grid meter) over Modbus TCP through its WiNet-S or WiNet-S2 dongle every minute, with no cloud in between, and keeps
   the raw registers. An optional second, older Sungrow SG-D string inverter (an AC-coupled system) is read through its

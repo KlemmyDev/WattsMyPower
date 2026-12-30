@@ -17,6 +17,7 @@ tell keys apart, its name, when it was made and when it was last used. Removing 
 | `costs:read` | What each day cost and saved, the electricity rates, and the bills (`costs`, `tariff`, `bills`). |
 | `forecast:read` | The next day's solar and battery forecast (`forecast`). |
 | `insights:read` | Self-sufficiency, battery health, grid use by hour and panel performance (`insights`). |
+| `devices:read` | The name and room of each appliance and smart plug on the Home page, its power right now and what it has used today (`devices`). Off by default, since the names can say who lives there. |
 | `system:read` | The system's size and inverter, the saved settings (the location and the house's street and suburb) and what the database holds (`system`). Off by default. |
 
 Any valid key can call `ping`.
@@ -49,6 +50,10 @@ All under `/api/v1`, all `GET`:
   (unix seconds).
 - `costs?start=&end=`, `tariff`, `bills`.
 - `forecast`, `insights`.
+- `devices`: `{start, step, devices}`, one for each device on the Home page that isn't hidden: `name`, `kind`, `room`
+  (the group it's in, or null), `power_w` right now (null when it isn't known; `estimated` says it's what its runs
+  usually draw), `online`, `running`, `at` (when it was last read), `today_kwh`, and `today_w`, its average watts in
+  each `step` seconds from `start` (midnight), null where it wasn't read. It can't switch anything.
 - `system`: `{system, settings, storage}`.
 
 ## For AI assistants (MCP)

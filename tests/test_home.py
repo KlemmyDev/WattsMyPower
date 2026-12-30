@@ -331,6 +331,32 @@ def test_devices_can_be_grouped_and_a_group_is_named_as_it_was_first(home: HomeS
             home.update_device(left.id, bad)
 
 
+def test_another_app_sees_each_device_with_its_room_power_and_use_today_and_no_more(
+    home: HomeService, clock: Clock
+) -> None:
+    home.connect("fake", FORM)
+    plugs = [Reading("a", "Kettle", "plug", power_w=1200), Reading("b", "Spare", "plug", power_w=5)]
+    for _ in range(11):
+        Fake.script = [plugs]
+        home.poll_due()
+        clock.t += 60
+    clock.t -= 60
+    kettle, spare = home.repo.devices()
+    home.update_device(kettle.id, {"group": "Kitchen"})
+    home.update_device(spare.id, {"hidden": True})
+    start = int(T0) // 300 * 300 - 600
+    seen = home.today(start)
+    (d,) = seen["devices"]
+    assert (d["name"], d["room"], d["power_w"], d["online"]) == ("Kettle", "Kitchen", 1200, True)
+    assert d["today_kwh"] == pytest.approx(0.2, abs=0.002)  # ten minutes at 1200 W
+    assert (start, seen["step"]) == (seen["start"], 300) and d["today_w"][:2] == [None, None]
+    assert max(w or 0 for w in d["today_w"]) == pytest.approx(1200, abs=2)
+    assert "me@example.com" not in json.dumps(seen) and "right" not in json.dumps(seen)
+    clock.t += 3600  # not read for an hour: what it's drawing isn't known, though what it used still is
+    (d,) = home.today(start)["devices"]
+    assert d["power_w"] is None and not d["online"] and d["today_kwh"] > 0
+
+
 def test_a_device_and_a_room_can_be_given_a_colour_and_icon_of_their_own(home: HomeService) -> None:
     home.connect("fake", FORM)
     Fake.script = [[Reading("l", "Study (Left)", "plug"), Reading("r", "Study (Right)", "plug")]]
